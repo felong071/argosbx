@@ -564,9 +564,9 @@ vless://${uuid}@${server_ip}:${vless_port}?encryption=none&flow=xtls-rprx-vision
 
 vmess://$(echo "$VMESS" | base64 -w0)
 
-hysteria2://${uuid}@${server_ip}:${hy2_port}/?sni=a-trust.at&insecure=1&pinSHA256=${fingerprint}&alpn=h3&obfs=none#${isp}
+hysteria2://${uuid}@${server_ip}:${hy2_port}/?sni=www.bing.com&insecure=1&pinSHA256=${fingerprint}&alpn=h3&obfs=none#${isp}
 
-tuic://${uuid}:${uuid}@${server_ip}:${tuic_port}?sni=a-trust.at&congestion_control=bbr&udp_relay_mode=native&alpn=h3&allow_insecure=1#${isp}
+tuic://${uuid}:${uuid}@${server_ip}:${tuic_port}?sni=www.bing.com&congestion_control=bbr&udp_relay_mode=native&alpn=h3&allow_insecure=1#${isp}
 EOF
 
     if [ -n "$extra_lines" ]; then
@@ -1001,6 +1001,7 @@ change_config() {
                 "4") new_sni="www.cerebrium.ai" ;;
                 "5") new_sni="www.nazhumi.com" ;;
             esac
+            # 注意：此处改的是 Reality 伪装目标站(handshake.server)，必须选支持 TLS1.3/X25519 的大站，勿填免流域名
             jq --arg sni "$new_sni" \
                '(.inbounds[] | select(.type == "vless") | .tls.server_name) = $sni |
                 (.inbounds[] | select(.type == "vless") | .tls.reality.handshake.server) = $sni' \
@@ -1051,7 +1052,7 @@ IEOF
             isp=$(curl -sm 3 -H "User-Agent: Mozilla/5.0" "https://api.ip.sb/geoip" | tr -d '\n' | \
                 awk -F\" '{c="";i="";for(x=1;x<=NF;x++){if($x=="country_code")c=$(x+2);if($x=="isp")i=$(x+2)};if(c&&i)print c"-"i}' | sed 's/ /_/g' || echo "$hostname")
             sed -i.bak "/hysteria2:/d" $client_dir
-            sed -i "${line_number}i hysteria2://$uuid@$ip:$listen_port?peer=a-trust.at&insecure=1&pinSHA256=${fingerprint}&alpn=h3&obfs=none&mport=$listen_port,$min_port-$max_port#$isp" $client_dir
+            sed -i "${line_number}i hysteria2://$uuid@$ip:$listen_port?peer=www.bing.com&insecure=1&pinSHA256=${fingerprint}&alpn=h3&obfs=none&mport=$listen_port,$min_port-$max_port#$isp" $client_dir
             base64 -w0 $client_dir > /etc/sing-box/sub.txt
             while IFS= read -r line; do yellow "$line"; done < ${work_dir}/url.txt
             green "\nhysteria2端口跳跃已开启：${purple}$min_port-$max_port${re}\n"
@@ -1130,6 +1131,7 @@ set_jetpac_esim() {
     clear
     echo ""
     green "=== 一键设置 Jetpac eSIM 免流节点 ===\n"
+    yellow "说明：免流域名仅作用于 HY2/TUIC/AnyTLS 的 SNI 伪装，Reality 节点保持大站不变\n"
     green "请选择免流域名:"
     echo "  1. maps.google.com"
     echo "  2. api.whatsapp.com"
@@ -1180,9 +1182,9 @@ set_jetpac_esim() {
     fi
 
     yellow "正在修改配置文件 ..."
+    # 方案A：Reality 节点(vless-reality)的伪装目标站必须是支持 TLS1.3/X25519 的大站，
+    # 免流域名仅用于 HY2/TUIC/AnyTLS 的 SNI 伪装，因此不动 vless-reality 的 server_name 与 handshake.server
     jq --arg domain "$domain" '
-        (.inbounds[] | select(.tag == "vless-reality") | .tls.server_name) = $domain |
-        (.inbounds[] | select(.tag == "vless-reality") | .tls.reality.handshake.server) = $domain |
         (.inbounds[] | select(.tag == "hysteria2") | .masquerade) = ("https://" + $domain)
     ' "$inbounds_file" > "${inbounds_file}.tmp" && mv "${inbounds_file}.tmp" "$inbounds_file"
 
@@ -1213,7 +1215,7 @@ set_jetpac_esim() {
     while IFS= read -r line || [ -n "$line" ]; do
         case "$line" in
             vless://*)
-                line=$(echo "$line" | sed -E 's|([?&]sni=)[^&#]*|\1'"$domain"'|')
+                # Reality 节点保持默认大站 SNI，免流域名不替换
                 ;;
             hysteria2://*)
                 line=$(echo "$line" | sed -E \
