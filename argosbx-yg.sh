@@ -60,6 +60,89 @@ export ippz=${ippz:-''}
 export warp=${warp:-''}
 export name=${name:-''}
 export oap=${oap:-''}
+# 普通 CDN 反代：按 path 分流到 vx/vw/vm 后端，仅在配置了 cdnym 时生效
+setup_cdn_nginx() {
+    [ -z "${cdnym}" ] && return 0
+    # 确保 nginx 已安装
+    if ! command -v nginx >/dev/null 2>&1; then
+        echo "未检测到 nginx，正在安装 CDN 反代依赖……"
+        if command -v apk >/dev/null 2>&1; then
+            apk update >/dev/null 2>&1 && apk add --no-cache nginx >/dev/null 2>&1
+        elif command -v apt >/dev/null 2>&1; then
+            apt update >/dev/null 2>&1 && apt install -y nginx >/dev/null 2>&1
+        fi
+    fi
+    if ! command -v nginx >/dev/null 2>&1; then
+        echo "nginx 安装失败，CDN 反代跳过，请手动配置 80 端口按 path 分流"
+        return 0
+    fi
+    [ -n "${port_vx}" ] && [ -n "${port_vw}" ] && [ -n "${port_vm_ws}" ] || { echo "CDN 反代跳过：后端端口未获取到"; return 0; }
+    if [ -d /etc/nginx/http.d ]; then
+        nginx_conf_dir="/etc/nginx/http.d"
+    elif [ -d /etc/nginx/conf.d ]; then
+        nginx_conf_dir="/etc/nginx/conf.d"
+    else
+        echo "未找到 nginx 配置目录，CDN 反代跳过"
+        return 0
+    fi
+    cdn_conf="${nginx_conf_dir}/agsbx-cdn.conf"
+    cat > "$cdn_conf" <<EOF
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${cdnym};
+
+    location /${uuid}-vx {
+        proxy_pass http://127.0.0.1:${port_vx};
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
+
+    location /${uuid}-vw {
+        proxy_pass http://127.0.0.1:${port_vw};
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_read_timeout 300s;
+    }
+
+    location /${uuid}-vm {
+        proxy_pass http://127.0.0.1:${port_vm_ws};
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_read_timeout 300s;
+    }
+
+    location / { return 404; }
+}
+EOF
+    if nginx -t >/dev/null 2>&1; then
+        if pidof systemd >/dev/null 2>&1; then
+            systemctl enable nginx >/dev/null 2>&1; systemctl start nginx >/dev/null 2>&1
+        elif command -v rc-service >/dev/null 2>&1; then
+            rc-update add nginx default >/dev/null 2>&1; rc-service nginx start >/dev/null 2>&1
+        fi
+        nginx -s reload >/dev/null 2>&1
+        echo "CDN 反代已生效：${cdnym} -> 127.0.0.1:${port_vx}/${port_vw}/${port_vm_ws}"
+    else
+        rm -f "$cdn_conf"
+        echo "nginx 配置校验失败，已回滚 CDN 反代，请手动检查"
+    fi
+}
 v46url="https://icanhazip.com"
 agsbxurl="https://raw.githubusercontent.com/felong071/argosbx/main/argosbx-yg.sh"
 showmode(){
@@ -1155,6 +1238,7 @@ else
 argoname='临时'
 nohup "$HOME/agsbx/cloudflared" tunnel --url http://localhost:$(cat $HOME/agsbx/argoport.log) --edge-ip-version auto --no-autoupdate --protocol $(cat $HOME/agsbx/cftupr.log 2>/dev/null) > $HOME/agsbx/argo.log 2>&1 &
 fi
+setup_cdn_nginx
 echo "申请Argo$argoname隧道中……请稍等"
 sleep 30
 if [ -n "${ARGO_DOMAIN}" ] && [ -n "${ARGO_AUTH}" ]; then
@@ -2616,6 +2700,7 @@ netfilter-persistent save >/dev/null 2>&1
 rc-service iptables save >/dev/null 2>&1
 rc-service ip6tables save >/dev/null 2>&1
 fi
+rm -f /etc/nginx/http.d/agsbx-cdn.conf /etc/nginx/conf.d/agsbx-cdn.conf
 }
 xrestart(){
 kill -15 $(pgrep -f 'agsbx/x' 2>/dev/null) >/dev/null 2>&1
