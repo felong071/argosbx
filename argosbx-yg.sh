@@ -4,7 +4,7 @@ mkdir -p "$HOME/agsbx"
 url='https://raw.githubusercontent.com/felong071/argosbx/main/argosbx-yg.sh'
 case "${*##* }" in list|del|upx|ups|upa|res) ;; *)
 cmd=""
-for v in agqc sub subid subpt snpt uuid vlpt vmpt vwpt hypt tupt xhpt vxpt anpt arpt sspt sopt nvpt xupt xcpt reym cdnym argo agn agk warp name oap cfip alns hyjpt edgeip; do
+for v in agqc sub subid subpt snpt uuid vlpt vmpt vwpt hypt tupt xhpt vxpt anpt arpt sspt sopt nvpt xupt xcpt reym cdnym argo agn agk warp name oap cfip alns hyjpt edgeip webstack; do
 [ -n "${!v+x}" ] && cmd+="$v=\"${!v}\" "
 done
 main="bash <(curl -Ls $url)"
@@ -59,34 +59,62 @@ export agqc=${agqc:-''}
 export ippz=${ippz:-''}
 export warp=${warp:-''}
 export edgeip=${edgeip:-'4'}
+export webstack=${webstack:-'nginx'}
 export name=${name:-''}
 export oap=${oap:-''}
 # 普通 CDN 反代：按 path 分流到 vx/vw/vm 后端，仅在配置了 cdnym 时生效
-setup_cdn_nginx() {
+setup_cdn_web() {
     [ -z "${cdnym}" ] && return 0
-    # 确保 nginx 已安装
-    if ! command -v nginx >/dev/null 2>&1; then
-        echo "未检测到 nginx，正在安装 CDN 反代依赖……"
-        if command -v apk >/dev/null 2>&1; then
-            apk update >/dev/null 2>&1 && apk add --no-cache nginx >/dev/null 2>&1
-        elif command -v apt >/dev/null 2>&1; then
-            apt update >/dev/null 2>&1 && apt install -y nginx >/dev/null 2>&1
+    [ -n "${port_vx}" ] && [ -n "${port_vw}" ] && [ -n "${port_vm_ws}" ] || { echo "CDN 反代跳过：后端端口未获取到"; return 0; }
+    # 反代 Web 后端：openresty（配合 1Panel 面板）/ nginx（系统 nginx），默认 nginx
+    local ws web_cmd conf_dir
+    ws=$(cat "$HOME/agsbx/webstack.log" 2>/dev/null)
+    [ "$ws" = "openresty" ] || ws='nginx'
+    if [ "$ws" = "openresty" ]; then
+        web_cmd="openresty"
+        if ! command -v openresty >/dev/null 2>&1; then
+            echo "未检测到 OpenResty，正在安装 CDN 反代依赖……"
+            if command -v apk >/dev/null 2>&1; then
+                apk update >/dev/null 2>&1 && apk add --no-cache openresty >/dev/null 2>&1
+            elif command -v apt >/dev/null 2>&1; then
+                apt update >/dev/null 2>&1 && apt install -y openresty >/dev/null 2>&1
+            fi
+        fi
+        if ! command -v openresty >/dev/null 2>&1; then
+            echo "OpenResty 安装失败：请通过 1Panel 应用商店安装 OpenResty 后重跑，或在安装时选择系统 nginx"
+            return 0
+        fi
+        for d in /usr/local/openresty/nginx/conf/conf.d /etc/openresty/conf.d /etc/openresty/nginx/conf/conf.d; do
+            [ -d "$d" ] && conf_dir="$d" && break
+        done
+        if [ -z "$conf_dir" ]; then
+            conf_dir="/usr/local/openresty/nginx/conf/conf.d"
+            mkdir -p "$conf_dir"
+        fi
+    else
+        web_cmd="nginx"
+        if ! command -v nginx >/dev/null 2>&1; then
+            echo "未检测到 nginx，正在安装 CDN 反代依赖……"
+            if command -v apk >/dev/null 2>&1; then
+                apk update >/dev/null 2>&1 && apk add --no-cache nginx >/dev/null 2>&1
+            elif command -v apt >/dev/null 2>&1; then
+                apt update >/dev/null 2>&1 && apt install -y nginx >/dev/null 2>&1
+            fi
+        fi
+        if ! command -v nginx >/dev/null 2>&1; then
+            echo "nginx 安装失败，CDN 反代跳过，请手动配置 80 端口按 path 分流"
+            return 0
+        fi
+        if [ -d /etc/nginx/http.d ]; then
+            conf_dir="/etc/nginx/http.d"
+        elif [ -d /etc/nginx/conf.d ]; then
+            conf_dir="/etc/nginx/conf.d"
+        else
+            echo "未找到 nginx 配置目录，CDN 反代跳过"
+            return 0
         fi
     fi
-    if ! command -v nginx >/dev/null 2>&1; then
-        echo "nginx 安装失败，CDN 反代跳过，请手动配置 80 端口按 path 分流"
-        return 0
-    fi
-    [ -n "${port_vx}" ] && [ -n "${port_vw}" ] && [ -n "${port_vm_ws}" ] || { echo "CDN 反代跳过：后端端口未获取到"; return 0; }
-    if [ -d /etc/nginx/http.d ]; then
-        nginx_conf_dir="/etc/nginx/http.d"
-    elif [ -d /etc/nginx/conf.d ]; then
-        nginx_conf_dir="/etc/nginx/conf.d"
-    else
-        echo "未找到 nginx 配置目录，CDN 反代跳过"
-        return 0
-    fi
-    cdn_conf="${nginx_conf_dir}/agsbx-cdn.conf"
+    cdn_conf="${conf_dir}/agsbx-cdn.conf"
     cat > "$cdn_conf" <<EOF
 server {
     listen 80;
@@ -131,17 +159,25 @@ server {
     location / { return 404; }
 }
 EOF
-    if nginx -t >/dev/null 2>&1; then
+    if "$web_cmd" -t >/dev/null 2>&1; then
         if pidof systemd >/dev/null 2>&1; then
-            systemctl enable nginx >/dev/null 2>&1; systemctl start nginx >/dev/null 2>&1
+            if [ "$ws" = "openresty" ]; then
+                systemctl enable openresty >/dev/null 2>&1; systemctl start openresty >/dev/null 2>&1
+            else
+                systemctl enable nginx >/dev/null 2>&1; systemctl start nginx >/dev/null 2>&1
+            fi
         elif command -v rc-service >/dev/null 2>&1; then
-            rc-update add nginx default >/dev/null 2>&1; rc-service nginx start >/dev/null 2>&1
+            if [ "$ws" = "openresty" ]; then
+                rc-update add openresty default >/dev/null 2>&1; rc-service openresty start >/dev/null 2>&1
+            else
+                rc-update add nginx default >/dev/null 2>&1; rc-service nginx start >/dev/null 2>&1
+            fi
         fi
-        nginx -s reload >/dev/null 2>&1
-        echo "CDN 反代已生效：${cdnym} -> 127.0.0.1:${port_vx}/${port_vw}/${port_vm_ws}"
+        "$web_cmd" -s reload >/dev/null 2>&1
+        echo "CDN 反代已生效（${ws}）：${cdnym} -> 127.0.0.1:${port_vx}/${port_vw}/${port_vm_ws}"
     else
         rm -f "$cdn_conf"
-        echo "nginx 配置校验失败，已回滚 CDN 反代，请手动检查"
+        echo "反代配置校验失败，已回滚 CDN 反代，请手动检查"
     fi
 }
 v46url="https://icanhazip.com"
@@ -157,6 +193,7 @@ echo "更新Xray或Singbox或者CF隧道的内核命令：agsbx upx或ups或upa 
 echo "重启脚本命令：agsbx res 【或者】 主脚本 res"
 echo "卸载脚本命令：agsbx del 【或者】 主脚本 del"
 echo "双栈VPS显示IPv4/IPv6节点配置命令：ippz=4或6 agsbx list 【或者】 ippz=4或6 主脚本 list"
+echo "CDN反代Web后端变量：webstack=nginx（系统nginx，默认）或 webstack=openresty（配合1Panel面板）"
 echo "申请本地IP域名证书脚本：bash <(curl -Ls https://raw.githubusercontent.com/yonggekkk/acme-yg/main/acme.sh)"
 echo "---------------------------------------------------------"
 echo
@@ -166,7 +203,7 @@ echo "甬哥Github项目 ：github.com/yonggekkk"
 echo "甬哥Blogger博客 ：ygkkk.blogspot.com"
 echo "甬哥YouTube频道 ：www.youtube.com/@ygkkk"
 echo "Argosbx一键无交互小钢炮脚本💣"
-echo "当前版本：V26.11.20"
+echo "当前版本：V26.11.21"
 echo "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
 hostname=$(uname -a | awk '{print $2}')
 op=$(cat /etc/redhat-release 2>/dev/null || cat /etc/os-release 2>/dev/null | grep -i pretty_name | cut -d \" -f2)
@@ -1204,6 +1241,16 @@ if [ -t 0 ] && [ ! -e "$HOME/agsbx/edgeip.log" ]; then
 fi
 [ "$edgeip" = "auto" ] || edgeip='4'
 echo "$edgeip" > "$HOME/agsbx/edgeip.log"
+# CDN 反代 Web 后端：nginx（系统 nginx，默认）/ openresty（配合 1Panel 面板）；命令行传 webstack 可跳过交互
+if [ -n "$cdnym" ] && [ -t 0 ] && [ ! -e "$HOME/agsbx/webstack.log" ]; then
+	echo "请选择 CDN 反向代理 Web 后端："
+	echo "  1) 系统 nginx（默认，回车）"
+	echo "  2) OpenResty（配合 1Panel 面板）"
+	read -r ws_choice
+	[ "$ws_choice" = "2" ] && webstack='openresty' || webstack='nginx'
+fi
+[ "$webstack" = "openresty" ] || webstack='nginx'
+echo "$webstack" > "$HOME/agsbx/webstack.log"
 if [ "$argo" = "vmpt" ]; then argoport=$(cat "$HOME/agsbx/port_vm_ws" 2>/dev/null); echo "Vmess" > "$HOME/agsbx/vlvm"; elif [ "$argo" = "vwpt" ]; then argoport=$(cat "$HOME/agsbx/port_vw" 2>/dev/null); echo "Vless" > "$HOME/agsbx/vlvm"; elif [ "$argo" = "vxpt" ]; then argoport=$(cat "$HOME/agsbx/port_vx" 2>/dev/null); echo "Vlessx" > "$HOME/agsbx/vlvm"; fi; echo "$argoport" > "$HOME/agsbx/argoport.log"
 if [ -n "${ARGO_DOMAIN}" ] && [ -n "${ARGO_AUTH}" ]; then
 argoname='固定'
@@ -1249,7 +1296,7 @@ else
 argoname='临时'
 nohup "$HOME/agsbx/cloudflared" tunnel --url http://localhost:$(cat $HOME/agsbx/argoport.log) --edge-ip-version $(cat $HOME/agsbx/edgeip.log 2>/dev/null) --no-autoupdate --protocol $(cat $HOME/agsbx/cftupr.log 2>/dev/null) > $HOME/agsbx/argo.log 2>&1 &
 fi
-setup_cdn_nginx
+setup_cdn_web
 echo "申请Argo$argoname隧道中……请稍等"
 sleep 30
 if [ -n "${ARGO_DOMAIN}" ] && [ -n "${ARGO_AUTH}" ]; then
@@ -1273,7 +1320,7 @@ mkdir -p "$HOME/bin"
 (command -v curl >/dev/null 2>&1 && curl -sL "$agsbxurl" -o "$SCRIPT_PATH") || (command -v wget >/dev/null 2>&1 && wget -qO "$SCRIPT_PATH" "$agsbxurl")
 chmod +x "$SCRIPT_PATH"
 if ! pidof systemd >/dev/null 2>&1 && ! command -v rc-service >/dev/null 2>&1; then
-echo "if ! find /proc/*/exe -type l 2>/dev/null | grep -E '/proc/[0-9]+/exe' | xargs -r readlink 2>/dev/null | grep -Eq 'agsbx/(s|x)' && ! pgrep -f 'agsbx/(s|x)' >/dev/null 2>&1; then echo '检测到系统可能中断过，或者变量格式错误？建议在SSH对话框输入 reboot 重启下服务器。现在自动执行Argosbx脚本的节点恢复操作，请稍等……'; sleep 6; export agqc=\"${agqc}\" alns=\"${alns}\" cfip=\"${cfip}\" hyjpt=\"${hyjpt}\" cdnym=\"${cdnym}\" name=\"${name}\" ippz=\"${ippz}\" argo=\"${argo}\" uuid=\"${uuid}\" $wap=\"${warp}\" $xhp=\"${port_xh}\" $xup=\"${port_xu}\" $vxp=\"${port_vx}\" $ssp=\"${port_ss}\" $sop=\"${port_so}\" $snp=\"${port_sn}\" $anp=\"${port_an}\" $arp=\"${port_ar}\" $vlp=\"${port_vl_re}\" $vwp=\"${port_vw}\" $vmp=\"${port_vm_ws}\" $hyp=\"${port_hy2}\" $tup=\"${port_tu}\" $xcp=\"${port_xc}\" $nvp=\"${port_nv}\" reym=\"${ym_vl_re}\" agn=\"${ARGO_DOMAIN}\" agk=\"${ARGO_AUTH}\" edgeip=\"${edgeip}\"; bash "$HOME/bin/agsbx"; fi" >> ~/.bashrc
+echo "if ! find /proc/*/exe -type l 2>/dev/null | grep -E '/proc/[0-9]+/exe' | xargs -r readlink 2>/dev/null | grep -Eq 'agsbx/(s|x)' && ! pgrep -f 'agsbx/(s|x)' >/dev/null 2>&1; then echo '检测到系统可能中断过，或者变量格式错误？建议在SSH对话框输入 reboot 重启下服务器。现在自动执行Argosbx脚本的节点恢复操作，请稍等……'; sleep 6; export agqc=\"${agqc}\" alns=\"${alns}\" cfip=\"${cfip}\" hyjpt=\"${hyjpt}\" cdnym=\"${cdnym}\" name=\"${name}\" ippz=\"${ippz}\" argo=\"${argo}\" uuid=\"${uuid}\" $wap=\"${warp}\" $xhp=\"${port_xh}\" $xup=\"${port_xu}\" $vxp=\"${port_vx}\" $ssp=\"${port_ss}\" $sop=\"${port_so}\" $snp=\"${port_sn}\" $anp=\"${port_an}\" $arp=\"${port_ar}\" $vlp=\"${port_vl_re}\" $vwp=\"${port_vw}\" $vmp=\"${port_vm_ws}\" $hyp=\"${port_hy2}\" $tup=\"${port_tu}\" $xcp=\"${port_xc}\" $nvp=\"${port_nv}\" reym=\"${ym_vl_re}\" agn=\"${ARGO_DOMAIN}\" agk=\"${ARGO_AUTH}\" edgeip=\"${edgeip}\" webstack=\"${webstack}\"; bash "$HOME/bin/agsbx"; fi" >> ~/.bashrc
 fi
 sed -i '/export PATH="\$HOME\/bin:\$PATH"/d' ~/.bashrc
 echo 'export PATH="$HOME/bin:$PATH"' >> "$HOME/.bashrc"
@@ -2711,7 +2758,10 @@ netfilter-persistent save >/dev/null 2>&1
 rc-service iptables save >/dev/null 2>&1
 rc-service ip6tables save >/dev/null 2>&1
 fi
-rm -f /etc/nginx/http.d/agsbx-cdn.conf /etc/nginx/conf.d/agsbx-cdn.conf
+rm -f /etc/nginx/http.d/agsbx-cdn.conf /etc/nginx/conf.d/agsbx-cdn.conf \
+      /usr/local/openresty/nginx/conf/conf.d/agsbx-cdn.conf \
+      /etc/openresty/conf.d/agsbx-cdn.conf \
+      /etc/openresty/nginx/conf/conf.d/agsbx-cdn.conf
 }
 xrestart(){
 kill -15 $(pgrep -f 'agsbx/x' 2>/dev/null) >/dev/null 2>&1
