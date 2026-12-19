@@ -84,7 +84,7 @@ setup_cdn_web() {
             echo "OpenResty 安装失败：请通过 1Panel 应用商店安装 OpenResty 后重跑，或在安装时选择系统 nginx"
             return 0
         fi
-        for d in /usr/local/openresty/nginx/conf/conf.d /etc/openresty/conf.d /etc/openresty/nginx/conf/conf.d; do
+        for d in /usr/local/openresty/nginx/conf/conf.d /etc/openresty/conf.d /etc/openresty/nginx/conf/conf.d /opt/1panel/apps/openresty/openresty/conf/conf.d; do
             [ -d "$d" ] && conf_dir="$d" && break
         done
         if [ -z "$conf_dir" ]; then
@@ -1241,13 +1241,18 @@ if [ -t 0 ] && [ ! -e "$HOME/agsbx/edgeip.log" ]; then
 fi
 [ "$edgeip" = "auto" ] || edgeip='4'
 echo "$edgeip" > "$HOME/agsbx/edgeip.log"
-# CDN 反代 Web 后端：nginx（系统 nginx，默认）/ openresty（配合 1Panel 面板）；命令行传 webstack 可跳过交互
+# CDN 反代 Web 后端：nginx（系统 nginx）/ openresty（配合 1Panel 面板）；命令行传 webstack 可跳过交互
+# 未显式指定时自动探测：已装 1Panel 或本机存在 openresty 命令，默认 openresty，否则 nginx
+if [ -z "$webstack" ]; then
+	if [ -d /opt/1panel ] || command -v openresty >/dev/null 2>&1; then webstack='openresty'; else webstack='nginx'; fi
+fi
 if [ -n "$cdnym" ] && [ -t 0 ] && [ ! -e "$HOME/agsbx/webstack.log" ]; then
-	echo "请选择 CDN 反向代理 Web 后端："
-	echo "  1) 系统 nginx（默认，回车）"
-	echo "  2) OpenResty（配合 1Panel 面板）"
+	echo "请选择 CDN 反向代理 Web 后端（检测默认：$webstack）："
+	echo "  1) 系统 nginx"
+	echo "  2) OpenResty（配合 1Panel 面板，回车保持默认）"
 	read -r ws_choice
-	[ "$ws_choice" = "2" ] && webstack='openresty' || webstack='nginx'
+	[ "$ws_choice" = "1" ] && webstack='nginx'
+	[ "$ws_choice" = "2" ] && webstack='openresty'
 fi
 [ "$webstack" = "openresty" ] || webstack='nginx'
 echo "$webstack" > "$HOME/agsbx/webstack.log"
